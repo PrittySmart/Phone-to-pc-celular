@@ -1,11 +1,13 @@
-# USB Gaming Bridge 0.1 — iOS 26 test
+# USB Gaming Bridge 0.2 — iOS 26
 
 A native iPhone relay replacing the Python script in the earlier
 iPhone_USB_Gaming_All_In_One package. It exposes SOCKS5 CONNECT and
 SagerNet UDP-over-TCP v1 on **127.0.0.1:1082** (optional 1083). It
 does not expose an unauthenticated proxy on cellular or Wi-Fi interfaces.
 
-**Experimental:** this first build checks whether a *finite, user-initiated*
+**Experimental:** this version removes the relay session countdown. The relay
+continues until Stop session, an unexpected error, or iOS suspends/terminates
+the app. It checks whether a *finite, user-initiated*
 iOS 26 continuous background task keeps the USB relay available while the
 app is not visible. The system can deny or expire this task. It is not an
 always-on VPN, and does not require Network Extension entitlements. It has
@@ -23,7 +25,7 @@ execution are made.
    A push to the main branch also triggers a build.
 4. When the run is green, select its USBGamingBridge-IPA artifact.
    Download and extract that artifact ZIP in Files on the iPhone.
-5. Inside it, find `USBGamingBridge-unsigned.ipa`.
+5. Inside it, find `USBGamingBridge-v0.2-unsigned.ipa`.
 
 The macOS 26 runner includes Xcode with the iOS 26 SDK. The workflow
 runs native relay tests first, then builds an arm64 executable using the
@@ -59,7 +61,7 @@ a guarantee the service preserves this configuration.
 2. Enable cellular on your iPhone and use the Lightning USB data cable.
    Turn off Wi-Fi and Personal Hotspot for this test. Unlock and trust
    the computer if prompted.
-3. Open USB Gaming Bridge, select 1082 and **Start foreground only**.
+3. Open USB Gaming Bridge, select 1082 and **Start until stopped**.
    This establishes the baseline. Use the same previous Windows package
    (not both a-Shell and this app). Launch START.cmd as before.
 4. Run TEST-UDP.cmd. Check the app shows a UDP sent count and UDP replies.
@@ -67,7 +69,7 @@ a guarantee the service preserves this configuration.
    testing the lock screen. Discord and Rust may still fail; UoT is not
    native end-to-end UDP.
 5. Stop the Windows launcher, then press Stop session on the phone.
-   Select **5 min** and **Start background test**. Wait until it says
+   Select **15 min** for a quick test or up to **8 hr**, then **Start with background test**. Wait until it says
    **Background task active**. If denied, keep the app visible instead.
 6. Relaunch START.cmd. Optionally copy Windows-Lock-Test to the PC and
    run LOCK-TEST.cmd after the tunnel starts. It runs a tiny HTTPS
@@ -77,8 +79,11 @@ a guarantee the service preserves this configuration.
    background experiment has failed under this phone/signing setup.
    Check whether the app indicates expiration, or whether unlocking
    resumes the same session. Send the status and test output back.
-8. Use Stop session to end the relay. The selected duration automatically
-   stops it as well. Keep the phone screen awake for foreground fallback.
+8. Use Stop session to end the relay. It has no automatic stop timer. The
+   selected duration applies only to the system background task; when that
+   expires, the relay can remain active while the app is foregrounded. Request
+   more background time manually if desired. Keep the phone screen awake for
+   foreground fallback.
 
 For the alternate **1083** port, change the port in the existing
 Windows/Start-Connection.ps1 from
@@ -96,10 +101,10 @@ OS suspension can still require restarting the PC launcher and relay.
   TCP full-duplex transfers and half-close, hostname destinations,
   unsupported authentication rejection, IPv4/IPv6 UoT v1 datagrams,
   multiple UDP endpoints, port conflict, stop and reconnect.
-- The native iOS UI uses UIKit and BackgroundTasks. The session reports
-  elapsed progress and stops on expiration; it requests immediate execution
+- The native iOS UI uses UIKit and BackgroundTasks. The background request reports elapsed progress and ends on expiration;
+  the relay listener itself does not have a countdown; it requests immediate execution
   so a denied background task is visible to the user rather than silently
-  queued. Foreground mode keeps the screen awake while the session runs.
+  queued. Foreground mode keeps the screen awake while the relay runs.
 - The listener is loopback-only. A TCP/UDP relay is not encryption or malware
   protection. Keep the phone paired with a trusted PC. Respect the carrier's
   plan and network policies.

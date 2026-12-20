@@ -26,7 +26,7 @@ p={
  "CFBundleDevelopmentRegion":"en","CFBundleDisplayName":"USB Gaming Bridge",
  "CFBundleExecutable":"USBGamingBridge","CFBundleIdentifier":bid,
  "CFBundleInfoDictionaryVersion":"6.0","CFBundleName":"USBGamingBridge",
- "CFBundlePackageType":"APPL","CFBundleShortVersionString":"0.1.0","CFBundleVersion":"1",
+ "CFBundlePackageType":"APPL","CFBundleShortVersionString":"0.2.0","CFBundleVersion":"2",
  "CFBundleSupportedPlatforms":["iPhoneOS"],"MinimumOSVersion":"26.0",
  "DTPlatformName":"iphoneos","DTSDKName":"iphoneos"+sys.argv[2],
  "UIDeviceFamily":[1],"LSRequiresIPhoneOS":True,
@@ -50,7 +50,7 @@ plutil -lint "$APP/Info.plist"
 codesign --remove-signature "$APP/USBGamingBridge" 2>/dev/null || true
 file "$APP/USBGamingBridge"
 lipo "$APP/USBGamingBridge" -verify_arch arm64
-(cd build && /usr/bin/zip -qry ../output/USBGamingBridge-unsigned.ipa Payload)
-unzip -t output/USBGamingBridge-unsigned.ipa
-shasum -a 256 output/USBGamingBridge-unsigned.ipa > output/SHA256.txt
-echo "Built output/USBGamingBridge-unsigned.ipa — sign with Signulous."
+(cd build && /usr/bin/zip -qry ../output/USBGamingBridge-v0.2-unsigned.ipa Payload)
+unzip -t output/USBGamingBridge-v0.2-unsigned.ipa
+shasum -a 256 output/USBGamingBridge-v0.2-unsigned.ipa > output/SHA256.txt
+echo "Built output/USBGamingBridge-v0.2-unsigned.ipa — sign with Signulous."
