@@ -49,7 +49,7 @@ plutil -lint "$APP/Info.plist"
 # Remove it; Signulous will sign the entire app, including its executable.
 codesign --remove-signature "$APP/USBGamingBridge" 2>/dev/null || true
 file "$APP/USBGamingBridge"
-lipo -verify_arch arm64 "$APP/USBGamingBridge"
+lipo "$APP/USBGamingBridge" -verify_arch arm64
 (cd build && /usr/bin/zip -qry ../output/USBGamingBridge-unsigned.ipa Payload)
 unzip -t output/USBGamingBridge-unsigned.ipa
 shasum -a 256 output/USBGamingBridge-unsigned.ipa > output/SHA256.txt
