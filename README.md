@@ -1,4 +1,4 @@
-# PKG Drop for iPhone — 1.0
+# PKG Drop for iPhone — 1.1
 
 A simple passive FTP uploader for transferring your own authorized PS4 PKG
 files from iPhone Files to an existing GoldHEN FTP server.
@@ -12,7 +12,11 @@ files from iPhone Files to an existing GoldHEN FTP server.
    Default settings: port 2121, anonymous, blank password, /data/pkg.
    If iOS asks, allow Local Network access. Test the connection.
 4. Tap Choose PKG from Files. Select a downloaded .pkg file (iCloud-only files may
-   need to be downloaded first).
+   need to be downloaded first). If iOS grays out the PKG, tap Other ways to select
+   → Select containing folder, choose the folder, then select the PKG in the app.
+   Alternatively move the file in Files to On My iPhone > PKG Drop and use
+   Browse PKG Drop app folder. Import a copy is also available, but can use an
+   additional full file's worth of iPhone storage.
 5. Tap Upload to PS4 and keep the app in the foreground. The screen stays awake
    during the operation. The app streams the file without making a full local
    duplicate. A unique suffix avoids filename collisions. It uploads to .part

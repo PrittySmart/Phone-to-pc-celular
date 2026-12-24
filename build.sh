@@ -19,12 +19,17 @@ p={
  "CFBundleDevelopmentRegion":"en","CFBundleDisplayName":"PKG Drop",
  "CFBundleExecutable":"PKGDrop","CFBundleIdentifier":"com.pkgdrop.ios",
  "CFBundleInfoDictionaryVersion":"6.0","CFBundleName":"PKGDrop",
- "CFBundlePackageType":"APPL","CFBundleShortVersionString":"1.0.0","CFBundleVersion":"1",
+ "CFBundlePackageType":"APPL","CFBundleShortVersionString":"1.1.0","CFBundleVersion":"2",
  "CFBundleSupportedPlatforms":["iPhoneOS"],"MinimumOSVersion":"26.0",
  "DTPlatformName":"iphoneos","DTSDKName":"iphoneos"+sys.argv[2],
  "UIDeviceFamily":[1],"LSRequiresIPhoneOS":True,
  "UISupportedInterfaceOrientations":["UIInterfaceOrientationPortrait"],
  "UILaunchScreen":{},
+ "UIFileSharingEnabled":True,
+ "LSSupportsOpeningDocumentsInPlace":True,
+ "UTImportedTypeDeclarations":[{"UTTypeIdentifier":"com.pkgdrop.ps4-package",
+     "UTTypeDescription":"PlayStation 4 package file","UTTypeConformsTo":["public.data"],
+     "UTTypeTagSpecification":{"public.filename-extension":["pkg"]}}],
  "NSLocalNetworkUsageDescription":"Connect to your PlayStation 4 FTP server on your local network.",
  "UIApplicationSceneManifest":{"UIApplicationSupportsMultipleScenes":False,
      "UISceneConfigurations":{"UIWindowSceneSessionRoleApplication":[
@@ -36,6 +41,6 @@ plutil -lint "$APP/Info.plist"
 codesign --remove-signature "$APP/PKGDrop" 2>/dev/null || true
 file "$APP/PKGDrop"
 lipo "$APP/PKGDrop" -verify_arch arm64
-(cd build && /usr/bin/zip -qry ../output/PKGDrop-v1.0-unsigned.ipa Payload)
-unzip -t output/PKGDrop-v1.0-unsigned.ipa
-shasum -a 256 output/PKGDrop-v1.0-unsigned.ipa > output/SHA256.txt
+(cd build && /usr/bin/zip -qry ../output/PKGDrop-v1.1-unsigned.ipa Payload)
+unzip -t output/PKGDrop-v1.1-unsigned.ipa
+shasum -a 256 output/PKGDrop-v1.1-unsigned.ipa > output/SHA256.txt

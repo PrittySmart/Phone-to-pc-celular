@@ -22,8 +22,9 @@
 @property(nonatomic,strong) UITextField *host,*port,*folder,*username,*password;
 @property(nonatomic,strong) UILabel *fileLabel,*statusLabel,*percentLabel,*speedLabel;
 @property(nonatomic,strong) UIProgressView *progress;
-@property(nonatomic,strong) UIButton *chooseButton,*testButton,*uploadButton,*cancelButton;
-@property(nonatomic,strong) NSURL *selected;
+@property(nonatomic,strong) UIButton *chooseButton,*alternateButton,*testButton,*uploadButton,*cancelButton;
+@property(nonatomic,strong) NSURL *selected,*selectedScope;
+@property(nonatomic) BOOL choosingFolder;
 @property(nonatomic,strong) TransferJob *job;
 - (void)showProgress:(TransferJob *)job done:(uint64_t)done total:(uint64_t)total stage:(NSString *)stage;
 @end
@@ -120,6 +121,7 @@ static NSString *safe_remote_name(NSString *name) {
         hostPort,[self fieldLabel:@"Destination folder"],self.folder,auth,self.testButton]];
     self.fileLabel=[self label:@"No package selected" size:15 weight:UIFontWeightMedium color:UIColor.secondaryLabelColor];
     self.chooseButton=[self button:@"Choose PKG from Files" color:UIColor.systemIndigoColor icon:@"folder" action:@selector(choosePressed)];
+    self.alternateButton=[self button:@"Other ways to select" color:UIColor.systemGrayColor icon:@"folder.badge.plus" action:@selector(alternatePressed)];
     self.uploadButton=[self button:@"Upload to PS4" color:UIColor.systemBlueColor icon:@"arrow.up.circle" action:@selector(uploadPressed)];
     self.cancelButton=[self button:@"Cancel transfer" color:UIColor.systemRedColor icon:@"xmark.circle" action:@selector(cancelPressed)];
     self.statusLabel=[self label:@"Ready. Enable GoldHEN's FTP server on your PS4 and join the same local network." size:15 weight:UIFontWeightRegular color:UIColor.secondaryLabelColor];
@@ -128,7 +130,7 @@ static NSString *safe_remote_name(NSString *name) {
     self.speedLabel=[self label:@"Choose a package to begin." size:13 weight:UIFontWeightRegular color:UIColor.secondaryLabelColor];
     self.progress=[UIProgressView new];self.progress.progressTintColor=UIColor.systemBlueColor;
     UIView *transfer=[self panel:@[[self label:@"Transfer" size:20 weight:UIFontWeightSemibold color:UIColor.labelColor],
-        self.fileLabel,self.chooseButton,self.uploadButton,self.percentLabel,self.progress,self.speedLabel,self.statusLabel,self.cancelButton]];
+        self.fileLabel,self.chooseButton,self.alternateButton,self.uploadButton,self.percentLabel,self.progress,self.speedLabel,self.statusLabel,self.cancelButton]];
     UILabel *help=[self label:@"When the upload finishes, use GoldHEN → Package Installer on the PS4. Use only files you are authorized to install. FTP is unencrypted; use a trusted local network. Keep this app visible while uploading." size:13 weight:UIFontWeightRegular color:UIColor.secondaryLabelColor];
     UIStackView *stack=[self vertical:@[[self label:@"PKG Drop" size:34 weight:UIFontWeightBold color:UIColor.labelColor],
         [self label:@"iPhone → PS4" size:15 weight:UIFontWeightMedium color:UIColor.secondaryLabelColor],connection,transfer,help] spacing:14];
@@ -139,32 +141,105 @@ static NSString *safe_remote_name(NSString *name) {
         [stack.leadingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.leadingAnchor constant:18],
         [stack.trailingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.trailingAnchor constant:-18],
         [stack.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor constant:-36]]];
+    NSURL *documents=[NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
+    NSURL *helpFile=[documents URLByAppendingPathComponent:@"Move PKG files here.txt"];
+    if(helpFile && ![NSFileManager.defaultManager fileExistsAtPath:helpFile.path]) {
+        [@"Move your PS4 .pkg files into this folder, then use Other ways to select > Browse PKG Drop app folder." writeToURL:helpFile atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+    }
     [self refreshControls];
 }
 - (BOOL)textFieldShouldReturn:(UITextField *)textField {[textField resignFirstResponder];return YES;}
-- (void)choosePressed {
+- (NSArray<UTType *> *)packageTypes {
+    NSMutableArray<UTType *> *types=[NSMutableArray arrayWithArray:@[UTTypeItem,UTTypeData,UTTypeArchive,UTTypePackage]];
+    for(NSString *identifier in @[@"com.pkgdrop.ps4-package",@"com.apple.installer-package-archive",@"com.apple.installer-package"]) {
+        UTType *t=[UTType typeWithIdentifier:identifier];if(t && ![types containsObject:t])[types addObject:t];
+    }
+    UTType *extension=[UTType typeWithFilenameExtension:@"pkg" conformingToType:UTTypeData];
+    if(extension && ![types containsObject:extension])[types addObject:extension];
+    return types;
+}
+- (void)presentPicker:(BOOL)folder copy:(BOOL)copyFile {
     [self.view endEditing:YES];
-    UIDocumentPickerViewController *picker=[[UIDocumentPickerViewController alloc]initForOpeningContentTypes:@[UTTypeItem] asCopy:NO];
+    self.choosingFolder=folder;
+    NSArray<UTType *> *types=folder?@[UTTypeFolder]:[self packageTypes];
+    UIDocumentPickerViewController *picker=[[UIDocumentPickerViewController alloc]initForOpeningContentTypes:types asCopy:copyFile];
     picker.delegate=self;picker.allowsMultipleSelection=NO;[self presentViewController:picker animated:YES completion:nil];
+}
+- (void)choosePressed { [self presentPicker:NO copy:NO]; }
+- (void)alternatePressed {
+    [self.view endEditing:YES];
+    UIAlertController *menu=[UIAlertController alertControllerWithTitle:@"Choose a package" message:@"If Files grays out the PKG, select the folder containing it instead." preferredStyle:UIAlertControllerStyleActionSheet];
+    [menu addAction:[UIAlertAction actionWithTitle:@"Select containing folder" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){(void)a;[self presentPicker:YES copy:NO];}]];
+    [menu addAction:[UIAlertAction actionWithTitle:@"Import a copy (uses extra storage)" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){(void)a;[self presentPicker:NO copy:YES];}]];
+    [menu addAction:[UIAlertAction actionWithTitle:@"Browse PKG Drop app folder" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){
+        (void)a;NSURL *folder=[NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
+        [self browseFolder:folder];
+    }]];
+    [menu addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    menu.popoverPresentationController.sourceView=self.alternateButton;
+    menu.popoverPresentationController.sourceRect=self.alternateButton.bounds;
+    [self presentViewController:menu animated:YES completion:nil];
+}
+- (void)selectFile:(NSURL *)url scope:(NSURL *)scope {
+    if(![url.pathExtension.lowercaseString isEqualToString:@"pkg"]) {
+        self.statusLabel.text=@"Choose a file ending in .pkg. Extract ZIP/RAR archives first.";return;
+    }
+    NSURL *permissionURL=scope ?: url;
+    BOOL scoped=[permissionURL startAccessingSecurityScopedResource];
+    NSNumber *bytes=nil,*directory=nil;
+    [url getResourceValue:&directory forKey:NSURLIsDirectoryKey error:NULL];
+    [url getResourceValue:&bytes forKey:NSURLFileSizeKey error:NULL];
+    if(scoped)[permissionURL stopAccessingSecurityScopedResource];
+    if(directory.boolValue) {
+        self.statusLabel.text=@"This .pkg is a folder, not a flat package file. Select the actual PS4 PKG.";return;
+    }
+    self.selected=url;self.selectedScope=scope;
+    self.fileLabel.text=bytes?[NSString stringWithFormat:@"%@\n%@",url.lastPathComponent,pretty_bytes(bytes.unsignedLongLongValue)]:url.lastPathComponent;
+    self.fileLabel.textColor=UIColor.labelColor;self.statusLabel.textColor=UIColor.secondaryLabelColor;
+    self.statusLabel.text=@"Package selected. Ready to upload.";
+    self.percentLabel.text=@"0%";self.progress.progress=0;self.speedLabel.text=@"The file is streamed directly from Files.";
+    [self refreshControls];
+}
+- (void)browseFolder:(NSURL *)folder {
+    if(!folder)return;
+    self.statusLabel.text=@"Reading the folder…";
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+        BOOL scoped=[folder startAccessingSecurityScopedResource];
+        NSError *error=nil;
+        NSArray<NSURL *> *contents=[NSFileManager.defaultManager contentsOfDirectoryAtURL:folder includingPropertiesForKeys:@[NSURLIsDirectoryKey,NSURLFileSizeKey] options:NSDirectoryEnumerationSkipsHiddenFiles error:&error];
+        NSMutableArray<NSURL *> *packages=[NSMutableArray array];
+        for(NSURL *u in contents) {
+            if(![u.pathExtension.lowercaseString isEqualToString:@"pkg"])continue;
+            NSNumber *isDir=nil;[u getResourceValue:&isDir forKey:NSURLIsDirectoryKey error:NULL];
+            if(!isDir.boolValue)[packages addObject:u];
+        }
+        [packages sortUsingComparator:^NSComparisonResult(NSURL *a,NSURL *b){return [a.lastPathComponent localizedStandardCompare:b.lastPathComponent];}];
+        if(scoped)[folder stopAccessingSecurityScopedResource];
+        dispatch_async(dispatch_get_main_queue(),^{
+            if(error){self.statusLabel.text=@"Can't open that folder. Move your PKG to On My iPhone → PKG Drop and try the app folder option.";return;}
+            if(!packages.count){self.statusLabel.text=@"No flat .pkg files found in that folder. Select the exact containing folder or extract the archive first.";return;}
+            if(packages.count==1){[self selectFile:packages.firstObject scope:folder];return;}
+            UIAlertController *pick=[UIAlertController alertControllerWithTitle:@"Select a PKG" message:@"Packages in this folder" preferredStyle:UIAlertControllerStyleActionSheet];
+            for(NSURL *url in packages) {
+                [pick addAction:[UIAlertAction actionWithTitle:url.lastPathComponent style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){(void)a;[self selectFile:url scope:folder];}]];
+            }
+            [pick addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+            pick.popoverPresentationController.sourceView=self.alternateButton;pick.popoverPresentationController.sourceRect=self.alternateButton.bounds;
+            [self presentViewController:pick animated:YES completion:nil];
+        });
+    });
 }
 - (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
     (void)controller;NSURL *url=urls.firstObject;if(!url)return;
-    if(![url.pathExtension.lowercaseString isEqualToString:@"pkg"]) {
-        self.statusLabel.text=@"Choose a file ending in .pkg.";return;
-    }
-    self.selected=url;
-    BOOL scoped=[url startAccessingSecurityScopedResource];
-    NSNumber *bytes=nil;[url getResourceValue:&bytes forKey:NSURLFileSizeKey error:NULL];
-    if(scoped)[url stopAccessingSecurityScopedResource];
-    self.fileLabel.text=bytes?[NSString stringWithFormat:@"%@\n%@",url.lastPathComponent,pretty_bytes(bytes.unsignedLongLongValue)]:url.lastPathComponent;
-    self.fileLabel.textColor=UIColor.labelColor;self.statusLabel.text=@"Package selected. Ready to upload.";
-    self.percentLabel.text=@"0%";self.progress.progress=0;self.speedLabel.text=@"The file is streamed directly from Files.";
-    [self refreshControls];
+    if(self.choosingFolder){
+        self.choosingFolder=NO;
+        dispatch_async(dispatch_get_main_queue(),^{[self browseFolder:url];});
+    } else [self selectFile:url scope:nil];
 }
 - (void)refreshControls {
     BOOL busy=self.job!=nil;
     for(UITextField *field in @[self.host,self.port,self.folder,self.username,self.password])field.enabled=!busy;
-    self.chooseButton.enabled=!busy;self.testButton.enabled=!busy;self.uploadButton.enabled=!busy && self.selected!=nil;
+    self.chooseButton.enabled=!busy;self.alternateButton.enabled=!busy;self.testButton.enabled=!busy;self.uploadButton.enabled=!busy && self.selected!=nil;
     self.cancelButton.hidden=!busy;
 }
 - (void)testPressed {[self performTransfer:NO];}
@@ -188,6 +263,7 @@ static NSString *safe_remote_name(NSString *name) {
     NSString *username=self.username.text.length?[self.username.text copy]:@"anonymous";
     NSString *password=[self.password.text copy] ?: @"";
     NSURL *url=self.selected;
+    NSURL *scopeURL=self.selectedScope ?: url;
     NSString *remote=upload?safe_remote_name(url.lastPathComponent):nil;
     TransferJob *job=[TransferJob new];job.owner=self;job.startTime=NSProcessInfo.processInfo.systemUptime;self.job=job;
     self.cancelButton.enabled=YES;
@@ -200,13 +276,13 @@ static NSString *safe_remote_name(NSString *name) {
         __block int result=-1;
         char msg[2048]={0};
         if(upload) {
-            BOOL scoped=[url startAccessingSecurityScopedResource];
+            BOOL scoped=[scopeURL startAccessingSecurityScopedResource];
             NSError *err=nil;NSFileCoordinator *coordinator=[[NSFileCoordinator alloc]initWithFilePresenter:nil];
             char *message=msg;
             [coordinator coordinateReadingItemAtURL:url options:0 error:&err byAccessor:^(NSURL *readURL){
                 result=ftp_upload(&opts,readURL.fileSystemRepresentation,remote.UTF8String,message,2048);
             }];
-            if(scoped)[url stopAccessingSecurityScopedResource];
+            if(scoped)[scopeURL stopAccessingSecurityScopedResource];
             if(err && !msg[0])snprintf(msg,sizeof(msg),"Unable to read file. Download it in Files first.");
         } else result=ftp_test(&opts,msg,sizeof(msg));
         NSString *message=[NSString stringWithUTF8String:msg] ?: @"FTP failed.";
