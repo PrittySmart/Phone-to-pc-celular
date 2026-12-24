@@ -1,264 +1,237 @@
 #import <UIKit/UIKit.h>
-#import <BackgroundTasks/BackgroundTasks.h>
-#import "relay.h"
-#include <string.h>
-#include <math.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#import "ftp.h"
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdint.h>
 
-@interface BridgeController : UIViewController
-@property(nonatomic,strong) UILabel *stateLabel, *detailLabel, *statsLabel, *clockLabel;
-@property(nonatomic,strong) UISegmentedControl *durationControl, *portControl;
-@property(nonatomic,strong) UIButton *testButton, *foregroundButton, *stopButton;
-@property(nonatomic,strong) NSTimer *timer;
-@property(nonatomic,strong) BGContinuedProcessingTask *backgroundTask;
-@property(nonatomic,copy) NSString *taskID, *notice;
-@property(nonatomic,strong) NSDate *startedAt, *backgroundStartedAt, *taskRequestedAt;
-@property(nonatomic) NSTimeInterval duration;
-@property(nonatomic) BOOL session;
-@property(nonatomic) uint64_t baseTCP, baseSent, baseReceived;
-@property(nonatomic) NSUInteger port;
+@class DropController;
+@interface TransferJob : NSObject {
+@public
+    atomic_bool cancelled;
+}
+@property(nonatomic,weak) DropController *owner;
+@property(nonatomic) NSTimeInterval startTime;
+@end
+@implementation TransferJob
+- (instancetype)init { if((self=[super init]))atomic_init(&cancelled,false);return self; }
 @end
 
-@implementation BridgeController
-- (UILabel *)label:(NSString *)text size:(CGFloat)size weight:(UIFontWeight)weight color:(UIColor *)color {
-    UILabel *label=[UILabel new];
-    label.text=text;
-    label.font=[UIFont systemFontOfSize:size weight:weight];
-    label.textColor=color;
-    label.numberOfLines=0;
-    label.adjustsFontForContentSizeCategory=YES;
-    return label;
+@interface DropController : UIViewController <UIDocumentPickerDelegate,UITextFieldDelegate>
+@property(nonatomic,strong) UITextField *host,*port,*folder,*username,*password;
+@property(nonatomic,strong) UILabel *fileLabel,*statusLabel,*percentLabel,*speedLabel;
+@property(nonatomic,strong) UIProgressView *progress;
+@property(nonatomic,strong) UIButton *chooseButton,*testButton,*uploadButton,*cancelButton;
+@property(nonatomic,strong) NSURL *selected;
+@property(nonatomic,strong) TransferJob *job;
+- (void)showProgress:(TransferJob *)job done:(uint64_t)done total:(uint64_t)total stage:(NSString *)stage;
+@end
+
+static int is_cancelled(void *context) {
+    TransferJob *job=(__bridge TransferJob *)context;
+    return atomic_load(&job->cancelled);
+}
+static void report_progress(void *context,uint64_t done,uint64_t total,const char *stage) {
+    TransferJob *job=(__bridge TransferJob *)context;
+    NSString *text=[NSString stringWithUTF8String:stage] ?: @"Working";
+    dispatch_async(dispatch_get_main_queue(),^{[job.owner showProgress:job done:done total:total stage:text];});
+}
+static NSString *pretty_bytes(uint64_t n) {
+    return [NSByteCountFormatter stringFromByteCount:(int64_t)MIN(n,(uint64_t)INT64_MAX)
+                                         countStyle:NSByteCountFormatterCountStyleFile];
+}
+static NSString *safe_remote_name(NSString *name) {
+    NSString *stem=name.stringByDeletingPathExtension;
+    NSMutableString *clean=[NSMutableString string];
+    NSCharacterSet *allowed=[NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._- "];
+    for(NSUInteger i=0;i<stem.length && clean.length<110;i++) {
+        unichar c=[stem characterAtIndex:i];
+        if([allowed characterIsMember:c])[clean appendFormat:@"%C",c];
+        else [clean appendString:@"_"];
+    }
+    if(!clean.length)[clean appendString:@"Package"];
+    NSString *uuid=[NSUUID.UUID.UUIDString substringToIndex:8];
+    return [NSString stringWithFormat:@"%@-%@.pkg",clean,uuid];
 }
 
-- (UIButton *)button:(NSString *)title color:(UIColor *)color action:(SEL)action {
-    UIButtonConfiguration *conf=[UIButtonConfiguration filledButtonConfiguration];
-    conf.title=title;
-    conf.baseBackgroundColor=color;
-    conf.baseForegroundColor=UIColor.whiteColor;
-    conf.cornerStyle=UIButtonConfigurationCornerStyleLarge;
-    conf.contentInsets=NSDirectionalEdgeInsetsMake(15,12,15,12);
-    UIButton *b=[UIButton buttonWithConfiguration:conf primaryAction:nil];
-    [b addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
-    return b;
+@implementation DropController
+- (UILabel *)label:(NSString *)text size:(CGFloat)size weight:(UIFontWeight)weight color:(UIColor *)color {
+    UILabel *l=[UILabel new];l.text=text;l.font=[UIFont systemFontOfSize:size weight:weight];l.textColor=color;
+    l.numberOfLines=0;return l;
 }
+- (UIButton *)button:(NSString *)title color:(UIColor *)color icon:(NSString *)icon action:(SEL)action {
+    UIButtonConfiguration *conf=[UIButtonConfiguration filledButtonConfiguration];
+    conf.title=title;conf.baseBackgroundColor=color;conf.baseForegroundColor=UIColor.whiteColor;
+    conf.cornerStyle=UIButtonConfigurationCornerStyleLarge;
+    conf.image=[UIImage systemImageNamed:icon];conf.imagePadding=8;
+    conf.contentInsets=NSDirectionalEdgeInsetsMake(14,12,14,12);
+    UIButton *b=[UIButton buttonWithConfiguration:conf primaryAction:nil];
+    [b addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];return b;
+}
+- (UITextField *)field:(NSString *)value placeholder:(NSString *)placeholder keyboard:(UIKeyboardType)keyboard {
+    UITextField *t=[UITextField new];t.text=value;t.placeholder=placeholder;
+    t.borderStyle=UITextBorderStyleRoundedRect;t.backgroundColor=UIColor.systemBackgroundColor;
+    t.textColor=UIColor.labelColor;t.keyboardType=keyboard;t.autocapitalizationType=UITextAutocapitalizationTypeNone;
+    t.autocorrectionType=UITextAutocorrectionTypeNo;t.spellCheckingType=UITextSpellCheckingTypeNo;
+    t.clearButtonMode=UITextFieldViewModeWhileEditing;t.delegate=self;
+    [t.heightAnchor constraintGreaterThanOrEqualToConstant:44].active=YES;return t;
+}
+- (UIStackView *)vertical:(NSArray<UIView *> *)views spacing:(CGFloat)spacing {
+    UIStackView *s=[[UIStackView alloc]initWithArrangedSubviews:views];s.axis=UILayoutConstraintAxisVertical;s.spacing=spacing;return s;
+}
+- (UIView *)panel:(NSArray<UIView *> *)views {
+    UIView *p=[UIView new];p.backgroundColor=UIColor.secondarySystemBackgroundColor;p.layer.cornerRadius=16;
+    UIStackView *s=[self vertical:views spacing:10];s.translatesAutoresizingMaskIntoConstraints=NO;[p addSubview:s];
+    [NSLayoutConstraint activateConstraints:@[
+        [s.leadingAnchor constraintEqualToAnchor:p.leadingAnchor constant:16],
+        [s.trailingAnchor constraintEqualToAnchor:p.trailingAnchor constant:-16],
+        [s.topAnchor constraintEqualToAnchor:p.topAnchor constant:16],
+        [s.bottomAnchor constraintEqualToAnchor:p.bottomAnchor constant:-16]]];return p;
+}
+- (UILabel *)fieldLabel:(NSString *)text {return [self label:text size:13 weight:UIFontWeightSemibold color:UIColor.secondaryLabelColor];}
 - (void)viewDidLoad {
-    [super viewDidLoad];
-    self.view.backgroundColor=UIColor.systemBackgroundColor;
-    UIScrollView *scroll=[UIScrollView new];
-    scroll.translatesAutoresizingMaskIntoConstraints=NO;
-    [self.view addSubview:scroll];
-    UIStackView *stack=[UIStackView new];
-    stack.axis=UILayoutConstraintAxisVertical;
-    stack.spacing=13;
-    stack.translatesAutoresizingMaskIntoConstraints=NO;
-    [scroll addSubview:stack];
+    [super viewDidLoad];self.view.backgroundColor=UIColor.systemBackgroundColor;
+    UIScrollView *scroll=[UIScrollView new];scroll.translatesAutoresizingMaskIntoConstraints=NO;
+    scroll.keyboardDismissMode=UIScrollViewKeyboardDismissModeInteractive;[self.view addSubview:scroll];
     UILayoutGuide *safe=self.view.safeAreaLayoutGuide;
     [NSLayoutConstraint activateConstraints:@[
         [scroll.topAnchor constraintEqualToAnchor:safe.topAnchor],
-        [scroll.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor],
         [scroll.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor],
         [scroll.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor],
-        [stack.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor constant:24],
-        [stack.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor constant:-24],
-        [stack.leadingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.leadingAnchor constant:22],
-        [stack.trailingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.trailingAnchor constant:-22],
-        [stack.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor constant:-44]
-    ]];
-    [stack addArrangedSubview:[self label:@"USB Gaming Bridge" size:29 weight:UIFontWeightBold color:UIColor.labelColor]];
-    [stack addArrangedSubview:[self label:@"iPhone → Windows • v0.2" size:14 weight:UIFontWeightMedium color:UIColor.secondaryLabelColor]];
-    self.stateLabel=[self label:@"Stopped" size:25 weight:UIFontWeightSemibold color:UIColor.secondaryLabelColor];
-    self.detailLabel=[self label:@"Connect the USB cable. Stop a-Shell and any other proxy first." size:15 weight:UIFontWeightRegular color:UIColor.secondaryLabelColor];
-    self.clockLabel=[self label:@"00:00" size:38 weight:UIFontWeightMedium color:UIColor.labelColor];
-    self.clockLabel.font=[UIFont monospacedDigitSystemFontOfSize:38 weight:UIFontWeightMedium];
-    self.statsLabel=[self label:@"" size:15 weight:UIFontWeightRegular color:UIColor.labelColor];
-    UIView *panel=[UIView new];
-    panel.backgroundColor=UIColor.secondarySystemBackgroundColor;
-    panel.layer.cornerRadius=16;
-    UIStackView *panelStack=[[UIStackView alloc] initWithArrangedSubviews:@[self.stateLabel,self.clockLabel,self.detailLabel,self.statsLabel]];
-    panelStack.axis=UILayoutConstraintAxisVertical;
-    panelStack.spacing=8;
-    panelStack.translatesAutoresizingMaskIntoConstraints=NO;
-    [panel addSubview:panelStack];
+        [scroll.bottomAnchor constraintEqualToAnchor:self.view.keyboardLayoutGuide.topAnchor]]];
+    NSUserDefaults *ud=NSUserDefaults.standardUserDefaults;
+    self.host=[self field:[ud stringForKey:@"PS4Host"] ?: @"" placeholder:@"192.168.1.50" keyboard:UIKeyboardTypeNumbersAndPunctuation];
+    self.port=[self field:[ud stringForKey:@"PS4Port"] ?: @"2121" placeholder:@"2121" keyboard:UIKeyboardTypeNumberPad];
+    self.folder=[self field:[ud stringForKey:@"PS4Folder"] ?: @"/data/pkg" placeholder:@"/data/pkg" keyboard:UIKeyboardTypeASCIICapable];
+    self.username=[self field:@"anonymous" placeholder:@"anonymous" keyboard:UIKeyboardTypeASCIICapable];
+    self.password=[self field:@"" placeholder:@"Optional" keyboard:UIKeyboardTypeASCIICapable];self.password.secureTextEntry=YES;
+    self.testButton=[self button:@"Test connection" color:UIColor.systemIndigoColor icon:@"wifi" action:@selector(testPressed)];
+    UIStackView *hostPort=[[UIStackView alloc]initWithArrangedSubviews:@[
+        [self vertical:@[[self fieldLabel:@"PS4 IP address"],self.host] spacing:4],
+        [self vertical:@[[self fieldLabel:@"FTP port"],self.port] spacing:4]]];
+    hostPort.axis=UILayoutConstraintAxisHorizontal;hostPort.spacing=10;
+    [hostPort.arrangedSubviews[1].widthAnchor constraintEqualToConstant:92].active=YES;
+    UIStackView *auth=[[UIStackView alloc]initWithArrangedSubviews:@[
+        [self vertical:@[[self fieldLabel:@"Username"],self.username] spacing:4],
+        [self vertical:@[[self fieldLabel:@"Password"],self.password] spacing:4]]];
+    auth.axis=UILayoutConstraintAxisHorizontal;auth.spacing=10;auth.distribution=UIStackViewDistributionFillEqually;
+    UIView *connection=[self panel:@[[self label:@"Connect to PS4" size:20 weight:UIFontWeightSemibold color:UIColor.labelColor],
+        hostPort,[self fieldLabel:@"Destination folder"],self.folder,auth,self.testButton]];
+    self.fileLabel=[self label:@"No package selected" size:15 weight:UIFontWeightMedium color:UIColor.secondaryLabelColor];
+    self.chooseButton=[self button:@"Choose PKG from Files" color:UIColor.systemIndigoColor icon:@"folder" action:@selector(choosePressed)];
+    self.uploadButton=[self button:@"Upload to PS4" color:UIColor.systemBlueColor icon:@"arrow.up.circle" action:@selector(uploadPressed)];
+    self.cancelButton=[self button:@"Cancel transfer" color:UIColor.systemRedColor icon:@"xmark.circle" action:@selector(cancelPressed)];
+    self.statusLabel=[self label:@"Ready. Enable GoldHEN's FTP server on your PS4 and join the same local network." size:15 weight:UIFontWeightRegular color:UIColor.secondaryLabelColor];
+    self.percentLabel=[self label:@"0%" size:28 weight:UIFontWeightSemibold color:UIColor.labelColor];
+    self.percentLabel.font=[UIFont monospacedDigitSystemFontOfSize:28 weight:UIFontWeightSemibold];
+    self.speedLabel=[self label:@"Choose a package to begin." size:13 weight:UIFontWeightRegular color:UIColor.secondaryLabelColor];
+    self.progress=[UIProgressView new];self.progress.progressTintColor=UIColor.systemBlueColor;
+    UIView *transfer=[self panel:@[[self label:@"Transfer" size:20 weight:UIFontWeightSemibold color:UIColor.labelColor],
+        self.fileLabel,self.chooseButton,self.uploadButton,self.percentLabel,self.progress,self.speedLabel,self.statusLabel,self.cancelButton]];
+    UILabel *help=[self label:@"When the upload finishes, use GoldHEN → Package Installer on the PS4. Use only files you are authorized to install. FTP is unencrypted; use a trusted local network. Keep this app visible while uploading." size:13 weight:UIFontWeightRegular color:UIColor.secondaryLabelColor];
+    UIStackView *stack=[self vertical:@[[self label:@"PKG Drop" size:34 weight:UIFontWeightBold color:UIColor.labelColor],
+        [self label:@"iPhone → PS4" size:15 weight:UIFontWeightMedium color:UIColor.secondaryLabelColor],connection,transfer,help] spacing:14];
+    stack.translatesAutoresizingMaskIntoConstraints=NO;[scroll addSubview:stack];
     [NSLayoutConstraint activateConstraints:@[
-        [panelStack.topAnchor constraintEqualToAnchor:panel.topAnchor constant:16],
-        [panelStack.bottomAnchor constraintEqualToAnchor:panel.bottomAnchor constant:-16],
-        [panelStack.leadingAnchor constraintEqualToAnchor:panel.leadingAnchor constant:16],
-        [panelStack.trailingAnchor constraintEqualToAnchor:panel.trailingAnchor constant:-16]
-    ]];
-    [stack addArrangedSubview:panel];
-    [stack addArrangedSubview:[self label:@"Background test duration" size:15 weight:UIFontWeightSemibold color:UIColor.labelColor]];
-    self.durationControl=[[UISegmentedControl alloc] initWithItems:@[@"15 min",@"1 hr",@"4 hr",@"8 hr"]];
-    self.durationControl.selectedSegmentIndex=3;
-    [stack addArrangedSubview:self.durationControl];
-    [stack addArrangedSubview:[self label:@"USB port" size:15 weight:UIFontWeightSemibold color:UIColor.labelColor]];
-    self.portControl=[[UISegmentedControl alloc] initWithItems:@[@"1082 (default)",@"1083"]];
-    self.portControl.selectedSegmentIndex=0;
-    [stack addArrangedSubview:self.portControl];
-    self.testButton=[self button:@"Start with background test" color:UIColor.systemBlueColor action:@selector(startTest)];
-    self.foregroundButton=[self button:@"Start until stopped" color:UIColor.systemIndigoColor action:@selector(startForeground)];
-    self.stopButton=[self button:@"Stop session" color:UIColor.systemRedColor action:@selector(stopPressed)];
-    [stack addArrangedSubview:self.testButton];
-    [stack addArrangedSubview:self.foregroundButton];
-    [stack addArrangedSubview:self.stopButton];
-    [stack addArrangedSubview:[self label:@"The relay has no automatic stop timer. Background testing is finite and iOS can end it early. Wait for the system task to become active before locking the phone. You can renew the background request manually when you return." size:13 weight:UIFontWeightRegular color:UIColor.secondaryLabelColor]];
-    [stack addArrangedSubview:[self label:@"No VPN profile is installed. Only the phone's loopback port is opened." size:13 weight:UIFontWeightRegular color:UIColor.secondaryLabelColor]];
-    self.notice=self.detailLabel.text;
-    self.timer=[NSTimer timerWithTimeInterval:1 target:self selector:@selector(tick) userInfo:nil repeats:YES];
-    [[NSRunLoop mainRunLoop] addTimer:self.timer forMode:NSRunLoopCommonModes];
-    [self tick];
+        [stack.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor constant:20],
+        [stack.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor constant:-24],
+        [stack.leadingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.leadingAnchor constant:18],
+        [stack.trailingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.trailingAnchor constant:-18],
+        [stack.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor constant:-36]]];
+    [self refreshControls];
 }
-- (void)startTest {
-    if(!self.session) {
-        [self startRelay];
-        if(!self.session) return;
-    }
-    [self requestBackground];
+- (BOOL)textFieldShouldReturn:(UITextField *)textField {[textField resignFirstResponder];return YES;}
+- (void)choosePressed {
+    [self.view endEditing:YES];
+    UIDocumentPickerViewController *picker=[[UIDocumentPickerViewController alloc]initForOpeningContentTypes:@[UTTypeItem] asCopy:NO];
+    picker.delegate=self;picker.allowsMultipleSelection=NO;[self presentViewController:picker animated:YES completion:nil];
 }
-- (void)startForeground { [self startRelay]; }
-- (void)startRelay {
-    if(self.session) return;
-    self.port=self.portControl.selectedSegmentIndex==1?1083:1082;
-    int error=bridge_start((uint16_t)self.port);
-    if(error) {
-        self.notice=[NSString stringWithFormat:@"Could not open port %lu: %s. Close other proxies or select the matching alternate port.",(unsigned long)self.port,strerror(error)];
-        [self tick];
-        return;
+- (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
+    (void)controller;NSURL *url=urls.firstObject;if(!url)return;
+    if(![url.pathExtension.lowercaseString isEqualToString:@"pkg"]) {
+        self.statusLabel.text=@"Choose a file ending in .pkg.";return;
     }
-    self.session=YES;
-    self.startedAt=[NSDate date];
-    self.baseTCP=bridge_tcp_bytes();
-    self.baseSent=bridge_udp_sent();
-    self.baseReceived=bridge_udp_received();
-    UIApplication.sharedApplication.idleTimerDisabled=YES;
-    self.notice=@"Relay has no stop timer. Keep the app visible, or request experimental background time.";
-    [self tick];
+    self.selected=url;
+    BOOL scoped=[url startAccessingSecurityScopedResource];
+    NSNumber *bytes=nil;[url getResourceValue:&bytes forKey:NSURLFileSizeKey error:NULL];
+    if(scoped)[url stopAccessingSecurityScopedResource];
+    self.fileLabel.text=bytes?[NSString stringWithFormat:@"%@\n%@",url.lastPathComponent,pretty_bytes(bytes.unsignedLongLongValue)]:url.lastPathComponent;
+    self.fileLabel.textColor=UIColor.labelColor;self.statusLabel.text=@"Package selected. Ready to upload.";
+    self.percentLabel.text=@"0%";self.progress.progress=0;self.speedLabel.text=@"The file is streamed directly from Files.";
+    [self refreshControls];
 }
-- (void)requestBackground {
-    if(!self.session || self.taskID || self.backgroundTask) return;
-    const NSTimeInterval durations[]={900,3600,14400,28800};
-    NSInteger index=self.durationControl.selectedSegmentIndex;
-    self.duration=durations[index>=0 && index<4?index:3];
-    NSString *bundle=NSBundle.mainBundle.bundleIdentifier;
-    NSString *prefix=[bundle stringByAppendingString:@".session."];
-    NSString *wildcard=[prefix stringByAppendingString:@"*"];
-    NSArray *permitted=[NSBundle.mainBundle objectForInfoDictionaryKey:@"BGTaskSchedulerPermittedIdentifiers"];
-    if(!bundle || ![permitted containsObject:wildcard]) {
-        self.notice=@"Background unavailable: signing changed the bundle ID or task identifier. Foreground relay is still active.";
-        [self tick];
-        return;
-    }
-    NSString *identifier=[prefix stringByAppendingString:NSUUID.UUID.UUIDString];
-    self.taskID=identifier;
-    self.taskRequestedAt=[NSDate date];
-    self.notice=@"Background request pending. Do not lock the phone yet.";
-    __weak typeof(self) weakSelf=self;
-    BOOL registered=[[BGTaskScheduler sharedScheduler] registerForTaskWithIdentifier:identifier usingQueue:dispatch_get_main_queue() launchHandler:^(BGTask *task) {
-        BridgeController *owner=weakSelf;
-        if(!owner || !owner.session || ![owner.taskID isEqualToString:identifier] ||
-           ![task isKindOfClass:BGContinuedProcessingTask.class]) {
-            [task setTaskCompletedWithSuccess:NO];
-            return;
-        }
-        BGContinuedProcessingTask *continued=(BGContinuedProcessingTask *)task;
-        owner.backgroundTask=continued;
-        owner.backgroundStartedAt=[NSDate date];
-        owner.taskRequestedAt=nil;
-        continued.progress.totalUnitCount=(int64_t)owner.duration;
-        continued.expirationHandler=^{
-            dispatch_async(dispatch_get_main_queue(),^{
-                BridgeController *strongSelf=weakSelf;
-                if([strongSelf.taskID isEqualToString:identifier])
-                    [strongSelf endBackground:NO message:@"iOS ended background time. Relay has no timer, but keep the app open or request background time again."];
-            });
-        };
-        owner.notice=@"System task active. Lock the screen to test. iOS can suspend the relay even before the requested time is over.";
-        [owner tick];
-    }];
-    if(!registered) {
-        self.taskID=nil;
-        self.taskRequestedAt=nil;
-        self.notice=@"iOS refused background registration. Keep the app open; relay is still running.";
-    } else {
-        BGContinuedProcessingTaskRequest *request=[[BGContinuedProcessingTaskRequest alloc]
-            initWithIdentifier:identifier title:@"USB relay session" subtitle:@"Forwarding TCP and UDP for your selected test period"];
-        request.strategy=BGContinuedProcessingTaskRequestSubmissionStrategyFail;
-        NSError *submitError=nil;
-        if(![[BGTaskScheduler sharedScheduler] submitTaskRequest:request error:&submitError]) {
-            self.taskID=nil;
-            self.taskRequestedAt=nil;
-            self.notice=[NSString stringWithFormat:@"Background denied (%@). Relay is foreground only.",submitError.localizedDescription ?: @"unknown error"];
-        }
-    }
-    [self tick];
+- (void)refreshControls {
+    BOOL busy=self.job!=nil;
+    for(UITextField *field in @[self.host,self.port,self.folder,self.username,self.password])field.enabled=!busy;
+    self.chooseButton.enabled=!busy;self.testButton.enabled=!busy;self.uploadButton.enabled=!busy && self.selected!=nil;
+    self.cancelButton.hidden=!busy;
 }
-- (void)stopPressed { [self finish:NO message:@"Stopped by you."]; }
-- (void)endBackground:(BOOL)success message:(NSString *)message {
-    BGContinuedProcessingTask *task=self.backgroundTask;
-    NSString *identifier=self.taskID;
-    self.backgroundTask=nil;
-    self.taskID=nil;
-    self.backgroundStartedAt=nil;
-    self.taskRequestedAt=nil;
-    if(task) {
-        task.expirationHandler=nil;
-        if(success) task.progress.completedUnitCount=task.progress.totalUnitCount;
-        [task setTaskCompletedWithSuccess:success];
-    } else if(identifier) {
-        [[BGTaskScheduler sharedScheduler] cancelTaskRequestWithIdentifier:identifier];
-    }
-    self.notice=message;
-    // Ending background authorization does not stop the relay itself.
-    // The operating system may still suspend the application.
-    [self tick];
+- (void)testPressed {[self performTransfer:NO];}
+- (void)uploadPressed {[self performTransfer:YES];}
+- (void)cancelPressed {
+    if(self.job){atomic_store(&self.job->cancelled,true);self.cancelButton.enabled=NO;self.statusLabel.text=@"Cancelling…";}
 }
-- (void)finish:(BOOL)success message:(NSString *)message {
-    if(!self.session) return;
-    self.session=NO;
-    bridge_stop();
-    UIApplication.sharedApplication.idleTimerDisabled=NO;
-    [self endBackground:success message:message];
+- (void)performTransfer:(BOOL)upload {
+    if(self.job)return;[self.view endEditing:YES];
+    NSCharacterSet *ws=NSCharacterSet.whitespaceAndNewlineCharacterSet;
+    NSString *host=[self.host.text stringByTrimmingCharactersInSet:ws] ?: @"";
+    NSString *portText=[self.port.text stringByTrimmingCharactersInSet:ws] ?: @"";
+    NSScanner *scanner=[NSScanner scannerWithString:portText];NSInteger port=0;
+    NSString *directory=[self.folder.text stringByTrimmingCharactersInSet:ws] ?: @"";
+    if(!host.length || ![scanner scanInteger:&port] || !scanner.isAtEnd || port<1 || port>65535 || ![directory hasPrefix:@"/"]) {
+        self.statusLabel.text=@"Enter the PS4 IP, a valid port, and an absolute destination folder.";return;
+    }
+    if(upload && !self.selected)return;
+    NSUserDefaults *ud=NSUserDefaults.standardUserDefaults;
+    [ud setObject:host forKey:@"PS4Host"];[ud setObject:portText forKey:@"PS4Port"];[ud setObject:directory forKey:@"PS4Folder"];
+    NSString *username=self.username.text.length?[self.username.text copy]:@"anonymous";
+    NSString *password=[self.password.text copy] ?: @"";
+    NSURL *url=self.selected;
+    NSString *remote=upload?safe_remote_name(url.lastPathComponent):nil;
+    TransferJob *job=[TransferJob new];job.owner=self;job.startTime=NSProcessInfo.processInfo.systemUptime;self.job=job;
+    self.cancelButton.enabled=YES;
+    self.statusLabel.text=upload?@"Preparing package…":@"Checking FTP connection…";
+    if(upload){self.progress.progress=0;self.percentLabel.text=@"0%";self.speedLabel.text=@"Waiting for connection…";}
+    UIApplication.sharedApplication.idleTimerDisabled=YES;[self refreshControls];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+        ftp_options opts={.host=host.UTF8String,.port=(int)port,.username=username.UTF8String,.password=password.UTF8String,
+            .directory=directory.UTF8String,.cancel=is_cancelled,.progress=report_progress,.context=(__bridge void *)job};
+        __block int result=-1;
+        char msg[2048]={0};
+        if(upload) {
+            BOOL scoped=[url startAccessingSecurityScopedResource];
+            NSError *err=nil;NSFileCoordinator *coordinator=[[NSFileCoordinator alloc]initWithFilePresenter:nil];
+            char *message=msg;
+            [coordinator coordinateReadingItemAtURL:url options:0 error:&err byAccessor:^(NSURL *readURL){
+                result=ftp_upload(&opts,readURL.fileSystemRepresentation,remote.UTF8String,message,2048);
+            }];
+            if(scoped)[url stopAccessingSecurityScopedResource];
+            if(err && !msg[0])snprintf(msg,sizeof(msg),"Unable to read file. Download it in Files first.");
+        } else result=ftp_test(&opts,msg,sizeof(msg));
+        NSString *message=[NSString stringWithUTF8String:msg] ?: @"FTP failed.";
+        dispatch_async(dispatch_get_main_queue(),^{
+            if(self.job!=job)return;
+            UIApplication.sharedApplication.idleTimerDisabled=NO;self.job=nil;
+            self.statusLabel.textColor=result==0?UIColor.systemGreenColor:UIColor.systemOrangeColor;
+            self.statusLabel.text=message;
+            if(upload && result==0){self.progress.progress=1;self.percentLabel.text=@"100%";self.speedLabel.text=@"Open the PS4 Package Installer.";}
+            else if(upload)self.speedLabel.text=@"Transfer incomplete.";
+            [self refreshControls];
+        });
+    });
 }
-- (void)tick {
-    NSTimeInterval elapsed=self.startedAt?MAX(0,[[NSDate date] timeIntervalSinceDate:self.startedAt]):0;
-    if(self.session && !bridge_running()) {
-        [self finish:NO message:@"The local USB listener stopped unexpectedly. Restart the test."];
-        return;
-    }
-    if(self.session && self.taskID && !self.backgroundTask && self.taskRequestedAt &&
-       [[NSDate date] timeIntervalSinceDate:self.taskRequestedAt]>20) {
-        [self endBackground:NO message:@"Background request did not start. Relay is still active in foreground; try again."];
-        return;
-    }
-    NSTimeInterval backgroundElapsed=self.backgroundStartedAt?MAX(0,[[NSDate date] timeIntervalSinceDate:self.backgroundStartedAt]):0;
-    if(self.session && self.backgroundTask && backgroundElapsed>=self.duration) {
-        [self endBackground:YES message:@"Background test period finished. Relay remains active in foreground; request more background time if needed."];
-        return;
-    }
-    if(self.session && self.backgroundTask) {
-        self.backgroundTask.progress.completedUnitCount=(int64_t)MIN(self.duration,backgroundElapsed);
-    }
-    NSInteger seconds=self.session?(NSInteger)elapsed:0;
-    self.clockLabel.text=[NSString stringWithFormat:@"%02ld:%02ld:%02ld",(long)(seconds/3600),(long)((seconds/60)%60),(long)(seconds%60)];
-    self.stateLabel.text=self.session?(self.backgroundTask?@"Background task active":@"Relay running"):@"Stopped";
-    self.stateLabel.textColor=self.session?UIColor.systemGreenColor:UIColor.secondaryLabelColor;
-    if(self.session && self.backgroundTask) {
-        NSInteger remaining=(NSInteger)ceil(MAX(0,self.duration-backgroundElapsed));
-        self.detailLabel.text=[NSString stringWithFormat:@"%@\nRequested background time left: %ldh %02ldm",self.notice,(long)(remaining/3600),(long)((remaining%3600)/60)];
-    } else {
-        self.detailLabel.text=self.notice;
-    }
-    uint64_t tcp=bridge_tcp_bytes()-self.baseTCP;
-    uint64_t sent=bridge_udp_sent()-self.baseSent;
-    uint64_t received=bridge_udp_received()-self.baseReceived;
-    self.statsLabel.text=[NSString stringWithFormat:@"Port: %lu • Clients: %u\nTCP transferred: %.2f MB\nUDP sent: %llu • UDP replies: %llu",
-        (unsigned long)(self.port?:1082),bridge_clients(),(double)tcp/1000000.0,(unsigned long long)sent,(unsigned long long)received];
-    self.durationControl.enabled=!self.taskID && !self.backgroundTask;
-    self.portControl.enabled=!self.session;
-    self.testButton.enabled=!self.taskID && !self.backgroundTask;
-    UIButtonConfiguration *testConf=self.testButton.configuration;
-    testConf.title=self.session?@"Request background time":@"Start with background test";
-    self.testButton.configuration=testConf;
-    self.foregroundButton.enabled=!self.session;
-    self.stopButton.enabled=self.session;
+- (void)showProgress:(TransferJob *)job done:(uint64_t)done total:(uint64_t)total stage:(NSString *)stage {
+    if(self.job!=job || atomic_load(&job->cancelled))return;
+    double p=total?MIN(1.0,(double)done/(double)total):0;
+    NSTimeInterval elapsed=MAX(0.01,NSProcessInfo.processInfo.systemUptime-job.startTime);
+    double rate=done/elapsed;
+    self.progress.progress=(float)p;self.percentLabel.text=[NSString stringWithFormat:@"%.1f%%",p*100];
+    if(rate>0 && done<total) {
+        NSInteger left=(NSInteger)((total-done)/rate);
+        self.speedLabel.text=[NSString stringWithFormat:@"%@ / %@  ·  %.2f MB/s  ·  %ld min %02ld s left",pretty_bytes(done),pretty_bytes(total),rate/1000000.0,(long)(left/60),(long)(left%60)];
+    } else self.speedLabel.text=[NSString stringWithFormat:@"%@ / %@",pretty_bytes(done),pretty_bytes(total)];
+    self.statusLabel.textColor=UIColor.secondaryLabelColor;self.statusLabel.text=stage;
 }
 @end
 
@@ -267,23 +240,16 @@
 @end
 @implementation SceneDelegate
 - (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)options {
-    (void)session;(void)options;
-    if(![scene isKindOfClass:UIWindowScene.class]) return;
-    self.window=[[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
-    self.window.rootViewController=[BridgeController new];
-    [self.window makeKeyAndVisible];
+    (void)session;(void)options;if(![scene isKindOfClass:UIWindowScene.class])return;
+    self.window=[[UIWindow alloc]initWithWindowScene:(UIWindowScene *)scene];
+    self.window.rootViewController=[DropController new];[self.window makeKeyAndVisible];
 }
 @end
-
 @interface AppDelegate : UIResponder <UIApplicationDelegate>
 @end
 @implementation AppDelegate
-- (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)options {
-    (void)application;(void)options;
-    return YES;
-}
+- (BOOL)application:(UIApplication *)app didFinishLaunchingWithOptions:(NSDictionary *)options {(void)app;(void)options;return YES;}
 @end
-
 int main(int argc,char *argv[]) {
     @autoreleasepool {return UIApplicationMain(argc,argv,nil,NSStringFromClass(AppDelegate.class));}
 }

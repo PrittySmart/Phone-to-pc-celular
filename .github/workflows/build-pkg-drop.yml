@@ -1,0 +1,22 @@
+name: Build PKG Drop IPA
+on:
+  push:
+    branches: [ps4-pkg-drop]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test FTP engine
+        run: python3 Tests/test_ftp.py
+      - name: Compile iPhone app
+        run: bash build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PKGDrop-IPA
+          path: output/*
+          if-no-files-found: error
