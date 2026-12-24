@@ -7,10 +7,26 @@ permissions:
   contents: read
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
+      - name: Select Xcode 26
+        shell: bash
+        run: |
+          for app in /Applications/Xcode_26*.app /Applications/Xcode.app; do
+            directory="$app/Contents/Developer"
+            if [[ -d "$directory" ]]; then
+              sdk="$(DEVELOPER_DIR="$directory" xcrun --sdk iphoneos --show-sdk-version 2>/dev/null || true)"
+              if [[ "$sdk" == 26.* ]]; then
+                echo "DEVELOPER_DIR=$directory" >> "$GITHUB_ENV"
+                echo "Using $app (iOS SDK $sdk)"
+                exit 0
+              fi
+            fi
+          done
+          echo "::error::No Xcode with iOS 26 SDK installed"
+          exit 1
       - name: Test FTP engine
         run: python3 Tests/test_ftp.py
       - name: Compile iPhone app
