@@ -19,7 +19,7 @@ p={
  "CFBundleDevelopmentRegion":"en","CFBundleDisplayName":"PKG Drop",
  "CFBundleExecutable":"PKGDrop","CFBundleIdentifier":"com.pkgdrop.ios",
  "CFBundleInfoDictionaryVersion":"6.0","CFBundleName":"PKGDrop",
- "CFBundlePackageType":"APPL","CFBundleShortVersionString":"1.1.0","CFBundleVersion":"2",
+ "CFBundlePackageType":"APPL","CFBundleShortVersionString":"1.2.0","CFBundleVersion":"3",
  "CFBundleSupportedPlatforms":["iPhoneOS"],"MinimumOSVersion":"26.0",
  "DTPlatformName":"iphoneos","DTSDKName":"iphoneos"+sys.argv[2],
  "UIDeviceFamily":[1],"LSRequiresIPhoneOS":True,
@@ -41,6 +41,6 @@ plutil -lint "$APP/Info.plist"
 codesign --remove-signature "$APP/PKGDrop" 2>/dev/null || true
 file "$APP/PKGDrop"
 lipo "$APP/PKGDrop" -verify_arch arm64
-(cd build && /usr/bin/zip -qry ../output/PKGDrop-v1.1-unsigned.ipa Payload)
-unzip -t output/PKGDrop-v1.1-unsigned.ipa
-shasum -a 256 output/PKGDrop-v1.1-unsigned.ipa > output/SHA256.txt
+(cd build && /usr/bin/zip -qry ../output/PKGDrop-v1.2-unsigned.ipa Payload)
+unzip -t output/PKGDrop-v1.2-unsigned.ipa
+shasum -a 256 output/PKGDrop-v1.2-unsigned.ipa > output/SHA256.txt

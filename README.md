@@ -1,4 +1,4 @@
-# PKG Drop for iPhone — 1.1
+# PKG Drop for iPhone — 1.2
 
 A simple passive FTP uploader for transferring your own authorized PS4 PKG
 files from iPhone Files to an existing GoldHEN FTP server.
@@ -19,8 +19,10 @@ files from iPhone Files to an existing GoldHEN FTP server.
    additional full file's worth of iPhone storage.
 5. Tap Upload to PS4 and keep the app in the foreground. The screen stays awake
    during the operation. The app streams the file without making a full local
-   duplicate. A unique suffix avoids filename collisions. It uploads to .part
+   duplicate. A short ASCII name and unique suffix avoid filename collisions. It uploads to .part
    first, then renames after FTP completion and a size check when supported.
+   The uploader uses an absolute path first, retrying a relative path after an
+   explicit pre-transfer refusal. If FTP 550 persists it reports both responses.
 6. After completion, use the GoldHEN Package Installer on PS4 to install the
    uploaded file. PKG Drop transfers files; it does not install them itself,
    bypass licensing checks, or download packages. Sufficient PS4 storage and a

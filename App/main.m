@@ -45,15 +45,15 @@ static NSString *pretty_bytes(uint64_t n) {
 static NSString *safe_remote_name(NSString *name) {
     NSString *stem=name.stringByDeletingPathExtension;
     NSMutableString *clean=[NSMutableString string];
-    NSCharacterSet *allowed=[NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._- "];
-    for(NSUInteger i=0;i<stem.length && clean.length<110;i++) {
+    NSCharacterSet *allowed=[NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"];
+    for(NSUInteger i=0;i<stem.length && clean.length<45;i++) {
         unichar c=[stem characterAtIndex:i];
         if([allowed characterIsMember:c])[clean appendFormat:@"%C",c];
         else [clean appendString:@"_"];
     }
     if(!clean.length)[clean appendString:@"Package"];
     NSString *uuid=[NSUUID.UUID.UUIDString substringToIndex:8];
-    return [NSString stringWithFormat:@"%@-%@.pkg",clean,uuid];
+    return [NSString stringWithFormat:@"pkg-%@-%@.pkg",clean,uuid];
 }
 
 @implementation DropController

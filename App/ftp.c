@@ -117,7 +117,8 @@ static int code_of(const char *l) {
 }
 static int response(session *s,int timeout_ms) {
     int64_t deadline=ms()+timeout_ms;
-    if(line(s,s->last,sizeof(s->last),deadline)<0)return -1;
+    s->last[0]=0;
+    if(line(s,s->last,sizeof(s->last),deadline)<0){s->last[0]=0;return -1;}
     int code=code_of(s->last);
     if(code<0)return -1;
     if(s->last[3]=='-') {
@@ -171,7 +172,7 @@ static int cwd(session *s,int create,char *msg,size_t len) {
             if(c==250)return 0;
         }
     }
-    say(msg,len,"Cannot open folder %s (FTP %d).",s->o->directory,c);
+    say(msg,len,"Cannot open folder %s (FTP %d): %.240s",s->o->directory,c,s->last);
     return -1;
 }
 static int passive(session *s,char *msg,size_t len) {
@@ -206,7 +207,7 @@ int ftp_test(const ftp_options *o,char *message,size_t len) {
     session s={.o=o,.ctl=-1};
     int r=login(&s,message,len);
     if(!r) {
-        if(!cwd(&s,0,message,len))say(message,len,"Connected. Folder %s is ready.",o->directory);
+        if(!cwd(&s,0,message,len))say(message,len,"Connected. Folder %s is accessible; write access is checked during upload.",o->directory);
         else say(message,len,"FTP login works. Folder %s is not accessible yet; upload can create /data/pkg if missing.",o->directory);
     }
     close_session(&s);
@@ -226,18 +227,48 @@ int ftp_upload(const ftp_options *o,const char *local_file,const char *remote_na
     uint64_t total=(uint64_t)st.st_size,done=0;
     session s={.o=o,.ctl=-1};
     int data=-1,ok=-1,started=0,renamed=0;
-    char temp[240];snprintf(temp,sizeof(temp),"%s.part",remote_name);
+    char absolute[768],temporary[768],relative[240];
+    size_t dlen=strlen(o->directory);
+    while(dlen>1 && o->directory[dlen-1]=='/')dlen--;
+    snprintf(absolute,sizeof(absolute),"%.*s%s%s",(int)dlen,o->directory,dlen==1?"":"/",remote_name);
+    snprintf(relative,sizeof(relative),"%s.part",remote_name);
+    snprintf(temporary,sizeof(temporary),"%.*s%s%s",(int)dlen,o->directory,dlen==1?"":"/",relative);
+    const char *final_path=absolute,*temp=temporary;
+    char first_reply[256]={0};
     unsigned char *buffer=malloc(256*1024);
     if(!buffer){close(local);say(message,len,"Not enough memory.");return -1;}
     progress(&s,0,total,"Connecting");
     if(login(&s,message,len)<0 || cwd(&s,1,message,len)<0)goto out;
     if(cancelled(&s))goto out;
-    int c=command(&s,"SIZE",remote_name);
-    if(c==213){say(message,len,"Destination file already exists. Select the file again to generate a new name.");goto out;}
-    data=passive(&s,message,len);
-    if(data<0)goto out;
-    c=command(&s,"STOR",temp);
-    if(c!=125 && c!=150){say(message,len,"PS4 refused the upload (FTP %d). Check storage and folder permissions.",c);goto out;}
+    int c=-1;
+    /* Some console FTP servers mishandle one of absolute/relative STOR paths.
+       Retry only a definitive refusal before sending any bytes, on a fresh login. */
+    for(int attempt=0;attempt<2;attempt++) {
+        if(attempt) {
+            final_path=remote_name;temp=relative;
+            if(login(&s,message,len)<0 || cwd(&s,1,message,len)<0)goto out;
+        }
+        if(cancelled(&s))goto out;
+        c=command(&s,"SIZE",final_path);
+        if(c==213){say(message,len,"Destination file already exists. Select the file again to generate a new name.");goto out;}
+        if(c<0){say(message,len,"FTP connection lost while checking destination.");goto out;}
+        c=command(&s,"SIZE",temp);
+        if(c==213){say(message,len,"A partial file with this name already exists. Retry with a new name.");goto out;}
+        if(c<0){say(message,len,"FTP connection lost while checking temporary path.");goto out;}
+        data=passive(&s,message,len);
+        if(data<0)goto out;
+        c=command(&s,"STOR",temp);
+        if(c==125 || c==150)break;
+        if(!attempt && (c==550 || c==553 || c==501)) {
+            snprintf(first_reply,sizeof(first_reply),"%.250s",s.last);
+            close(data);data=-1;close_session(&s);
+            progress(&s,0,total,"Retrying compatible upload path");
+            continue;
+        }
+        if(attempt)say(message,len,"PS4 refused STOR %s. FTP %d: %.240s. Absolute-path reply: %.250s. Check %s permissions and free storage.",temp,c,s.last,first_reply,o->directory);
+        else say(message,len,"PS4 refused STOR %s. FTP %d: %.240s. Check folder access, free storage or FTP connection.",temp,c,s.last);
+        goto out;
+    }
     started=1;
     progress(&s,0,total,"Uploading");
     int64_t last=ms();
@@ -254,7 +285,7 @@ int ftp_upload(const ftp_options *o,const char *local_file,const char *remote_na
     shutdown(data,SHUT_WR);close(data);data=-1;
     progress(&s,done,total,"Waiting for PS4");
     c=response(&s,120000);
-    if(c!=226 && c!=250){say(message,len,"PS4 did not confirm a complete transfer (FTP %d).",c);goto out;}
+    if(c!=226 && c!=250){say(message,len,"PS4 did not confirm a complete transfer (FTP %d): %.240s",c,s.last);goto out;}
     c=command(&s,"SIZE",temp);
     int verified=0;
     if(c==213) {
@@ -264,9 +295,9 @@ int ftp_upload(const ftp_options *o,const char *local_file,const char *remote_na
     } else if(c<0){say(message,len,"Could not finish remote size check.");goto out;}
     if(cancelled(&s))goto out;
     c=command(&s,"RNFR",temp);
-    if(c!=350){say(message,len,"Upload finished but PS4 refused to rename the .part file (FTP %d).",c);goto out;}
-    c=command(&s,"RNTO",remote_name);
-    if(c!=250){say(message,len,"Upload finished but final rename failed (FTP %d).",c);goto out;}
+    if(c!=350){say(message,len,"Upload finished but PS4 refused to rename the .part file (FTP %d): %.240s",c,s.last);goto out;}
+    c=command(&s,"RNTO",final_path);
+    if(c!=250){say(message,len,"Upload finished but final rename failed (FTP %d): %.240s",c,s.last);goto out;}
     renamed=1;ok=0;
     say(message,len,"Uploaded to %s/%s. %s.",o->directory,remote_name,
         verified?"Remote file size verified":"Server confirmed completion; SIZE unavailable");

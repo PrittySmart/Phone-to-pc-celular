@@ -19,6 +19,11 @@ class Handler(socketserver.StreamRequestHandler):
             for line in self.rfile:
                 try: cmd,arg=(line.decode().strip().split(" ",1)+[""])[:2]
                 except UnicodeError:break
+                absolute=arg.startswith("/")
+                if cmd in ["SIZE","STOR","RNFR","RNTO"]:
+                    if absolute:
+                        assert arg.startswith("/data/pkg/")
+                        arg=arg.removeprefix("/data/pkg/")
                 if cmd=="USER": self.reply("331 Password")
                 elif cmd=="PASS":self.reply("230 Logged in" if arg=="" else "530 Bad password")
                 elif cmd=="TYPE":self.reply("200 Binary" if arg=="I" else "500")
@@ -36,6 +41,11 @@ class Handler(socketserver.StreamRequestHandler):
                     if cmd=="EPSV":self.reply(f"229 Entering Extended Passive Mode (|||{port}|)")
                     else:self.reply(f"227 Entering Passive Mode (203,0,113,1,{port//256},{port%256})")
                 elif cmd=="STOR":
+                    self.server.attempts.append((absolute,arg))
+                    if self.server.refuse == "both" or (self.server.refuse == "absolute" and absolute):
+                        self.reply("550 Read-only test directory" if not absolute else "550 Absolute path rejected")
+                        passive.close();passive=None
+                        continue
                     self.reply("150 Opening")
                     sock,_=passive.accept();sock.settimeout(5);buf=bytearray()
                     with sock:
@@ -61,7 +71,7 @@ def main():
         lib=C.CDLL(str(dylib))
         lib.ftp_test.argtypes=[C.POINTER(Options),C.c_char_p,C.c_size_t]
         lib.ftp_upload.argtypes=[C.POINTER(Options),C.c_char_p,C.c_char_p,C.c_char_p,C.c_size_t]
-        server=Server(("127.0.0.1",0),Handler);server.folder=False;server.files={};server.pasv=False;server.bad_size=False
+        server=Server(("127.0.0.1",0),Handler);server.folder=False;server.files={};server.pasv=False;server.bad_size=False;server.refuse=None;server.attempts=[]
         threading.Thread(target=server.serve_forever,daemon=True).start()
         file=root/"input.pkg";data=os.urandom(4*1024*1024+31);file.write_bytes(data)
         done=[];flag=[False]
@@ -92,7 +102,19 @@ def main():
         assert upload(b"test-3.pkg")<0 and b"does not match" in msg.value
         assert "test-3.pkg" not in server.files and server.files["test-3.pkg.part"]==data
         print("PASS size mismatch leaves .part, never final package")
-        server.bad_size=False;flag[0]=True
+        server.bad_size=False
+        server.refuse="absolute";server.attempts.clear()
+        assert upload(b"compatible.pkg")==0,msg.value
+        assert server.files["compatible.pkg"]==data
+        assert server.attempts==[(True,"compatible.pkg.part"),(False,"compatible.pkg.part")]
+        print("PASS retry relative path after 550 on absolute path")
+        server.refuse="both";server.attempts.clear()
+        assert upload(b"denied.pkg")<0
+        assert b"550 Read-only test directory" in msg.value and b"550 Absolute path rejected" in msg.value,msg.value
+        assert "denied.pkg" not in server.files and "denied.pkg.part" not in server.files
+        assert len(server.attempts)==2
+        print("PASS both 550 responses reported without uploading any bytes")
+        server.refuse=None;flag[0]=True
         assert upload(b"test-4.pkg")<0 and b"Cancelled" in msg.value
         assert "test-4.pkg" not in server.files
         print("PASS cancelled request")
